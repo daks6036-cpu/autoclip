@@ -275,7 +275,12 @@ export default function ChatPage() {
   const regenerate = useCallback(async () => {
     if (!activeId || busy) return
     const assistantRef = { id: '', text: '' }
-    setMessages(prev => prev.filter(item => item.role !== 'assistant' || !item.pending))
+    // 服务端会删掉最后一条回答，界面上同步移除，避免旧回答和新回答同时显示
+    setMessages(prev => {
+      const next = [...prev]
+      while (next.length && next[next.length - 1].role === 'assistant') next.pop()
+      return next
+    })
     await runStream(signal => regenerateMessage(activeId, {
       onEvent: handleEvent(assistantRef),
     }, signal))
