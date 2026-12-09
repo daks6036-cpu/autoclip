@@ -59,6 +59,9 @@ REDIS_URL=redis://127.0.0.1:6379/0 DATABASE_URL=sqlite:///./data/autoclip.db \
   --loglevel=info --concurrency=2 -Q celery,processing,video,notification,upload
 
 # 5) Web 服务（前端 + API 同一个端口）
+#    也可以用仓库里的入口脚本，它带上同样的环境变量与代理头参数：
+#    PORT=8000 AUTOCLIP_ALLOWED_ORIGINS='https://*.e2b.app' ./scripts/ops/run_web.sh
+
 REDIS_URL=redis://127.0.0.1:6379/0 \
 DATABASE_URL=sqlite:///./data/autoclip.db \
 AUTOCLIP_DATA_DIR=$PWD/data \
@@ -181,6 +184,7 @@ curl -N -X POST "localhost:8000/api/v1/chat/sessions/$SID/messages" \
 | HTTP | `backend/api/v1/chat.py` |
 | 页面 | `frontend/src/features/chat/ChatPage.tsx`、`chatApi.ts`、`Markdown.tsx`、`chat.css` |
 | 测试 | `backend/tests/test_chat_assistant.py`（11 例，含真实本地 SSE 服务端）<br>`frontend/tests/chat-sse.test.cjs`（4 例：SSE 分片解析、错误透传、Markdown 与链接白名单） |
+| 部署入口 | `scripts/ops/run_web.sh`（端口/环境变量/代理头，与 Docker 的启动命令等价） |
 
 ---
 
