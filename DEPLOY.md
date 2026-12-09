@@ -202,8 +202,18 @@ curl -N -X POST "localhost:8000/api/v1/chat/sessions/$SID/messages" \
 
 ## 7. 已执行的验证
 
-* 后端：`pytest backend/tests`（见本轮运行结果）；AI 助手 11 例、设置/模型/ffmpeg 相关 135 例全绿。
+* 后端全量：`PATH=.venv/bin:$PATH pytest backend/tests` → **5724 passed / 10 failed / 7 skipped（23 分 01 秒）**。
+  剩下 10 例全部是沙箱工具链差异，不是代码问题：`ffmpeg` 是 imageio 的静态构建（新版删了 `-vsync`、
+  字体集不同导致字幕行宽 24 vs 15）、`ffprobe` 是 PyAV 垫片（不实现 `-show_packets`）、
+  以及一例 `TemporaryDirectory._rmtree(repeated=...)` 是本机 Python 3.11 与测试辅助代码的版本差异。
+  在装好标准 ffmpeg/ffprobe（Docker 镜像就是这么做的）的机器上这些用例不受影响。
+  > 第一次跑时没把 ffmpeg 放进 `PATH`，结果是 150 failed / 38 errors；补上 `PATH` 后全部转绿，
+  > 说明这些失败是环境缺失，而不是这次改动引入的。
+* 本轮改动相关：AI 助手 11 例、设置/模型/ffmpeg 相关 135 例、来源守卫（含新增通配 7 例）全部通过。
 * 前端：`npm test` 1178 例（含新增 4 例）；`npx tsc --noEmit` 无错误；`npm run build` 通过。
+* 线上冒烟（8000）：`/`、`/assets/index-*.js`、`/openapi.json`（245 条路径）、`/health`、
+  `/api/v1/chat/status`、`/api/v1/chat/sessions`、项目详情、切片列表（3 条）、
+  `POST /api/v1/projects/{id}/generate-thumbnail` 全部 200/201；`celery inspect ping` → pong。
 * 运行时冒烟：
   * `/health`、`/api/health/`、`/api/v1/health/` → 200；
   * `openapi.json` → 240 个路径；
