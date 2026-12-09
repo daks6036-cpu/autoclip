@@ -11,10 +11,13 @@
 
 CLI、curl、Tauri 的 reqwest 不带 Origin，照常放行。
 Docker 通过局域网 IP 或自定义域名访问时，用 AUTOCLIP_ALLOWED_ORIGINS 追加来源（逗号分隔）。
+条目支持 ``*`` 通配（如 ``https://*.example.com``、``https://*-preview.e2b.app``），
+用于反代/预览域名每次都变、又不想放开全部来源的自托管场景。
 """
 from __future__ import annotations
 
 import asyncio
+import fnmatch
 import os
 from collections.abc import Iterable
 from urllib.parse import urlsplit
@@ -41,6 +44,16 @@ DRAIN_TIMEOUT_SEC = 5.0
 def allowed_origins() -> list[str]:
     extra = [o.strip().rstrip("/") for o in os.getenv("AUTOCLIP_ALLOWED_ORIGINS", "").split(",") if o.strip()]
     return list(dict.fromkeys([*DEFAULT_ALLOWED_ORIGINS, *extra]))
+
+
+def _origin_allowed(origin: str, allowed: Iterable[str]) -> bool:
+    """精确匹配，或匹配带 ``*`` 的通配条目（``https://*.e2b.app``）。"""
+    for entry in allowed:
+        if origin == entry:
+            return True
+        if "*" in entry and fnmatch.fnmatchcase(origin, entry):
+            return True
+    return False
 
 
 def _header(scope: Scope, name: bytes) -> str:
@@ -87,7 +100,7 @@ class LocalOriginGuard:
         if origin and (cross_site_write or scope["type"] == "websocket"):
             forwarded_host = _header(scope, b"x-forwarded-host")
             trusted = (
-                origin in self.origins
+                _origin_allowed(origin, self.origins)
                 or is_same_origin(origin, host)
                 or is_same_origin(origin, forwarded_host)
             )

@@ -63,13 +63,18 @@ REDIS_URL=redis://127.0.0.1:6379/0 \
 DATABASE_URL=sqlite:///./data/autoclip.db \
 AUTOCLIP_DATA_DIR=$PWD/data \
 ENVIRONMENT=production DEBUG=false \
+AUTOCLIP_ALLOWED_ORIGINS='https://*.e2b.app' \
   .venv/bin/python -m uvicorn backend.main:app \
   --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips '*'
 ```
 
 `--proxy-headers` 是必须的：平台/反代会改写 `Host` 与 `Origin`，后端要据此判断同源写请求
-（`backend/core/local_origin_guard.py`）。在自定义域名后面部署时，把它们加进
-`AUTOCLIP_ALLOWED_ORIGINS`（逗号分隔）。
+（`backend/core/local_origin_guard.py`）。`AUTOCLIP_ALLOWED_ORIGINS` 接受逗号分隔的精确来源，
+也接受 `*` 通配（本实例填 `https://*.e2b.app`，因为预览域名每次都不同）。
+已验证：`Origin` 与 `Host`/`X-Forwarded-Host` 同源 → 放行；通配命中 → 放行；
+其它网页的跨站写请求 → `403 origin_not_allowed`。
+
+自定义域名部署时把域名（或通配）加进这个变量即可，不要用 `*` 放开全部来源。
 
 ---
 
@@ -185,6 +190,9 @@ curl -N -X POST "localhost:8000/api/v1/chat/sessions/$SID/messages" \
    处理器（一个是查询参数版、一个是 JSON body 版）。后注册的那个永远不会被调用，
    `openapi.json` 还会报 duplicate operationId。现在合并成一个，两种入参都接受。
 2. `.gitignore` 补上 `data/*.lock`、`data/*.db-wal`、`data/*.db-shm`，避免运行时锁文件/wal 被误提交。
+3. `AUTOCLIP_ALLOWED_ORIGINS` 支持 `https://*.example.com` 这类通配来源：自托管/预览环境里
+   反代域名经常变化，之前只能逐个域名硬编码。精确匹配与同源判断保持不变，
+   `backend/tests/test_local_origin_guard_wildcards.py` 覆盖了放行与拒绝两侧。
 
 ---
 
