@@ -1,0 +1,215 @@
+# AutoClip 部署说明（本分支实际运行的实例）
+
+本文记录 **这套代码在服务器上真实运行的形态**：不是演示页，不是 mock，前端是 `frontend/` 的真实
+React 构建产物，后端是 `backend/` 的真实 FastAPI + Celery，数据落在真实的 SQLite 库里。
+
+| 项目 | 值 |
+| :--- | :--- |
+| 监听端口 | **8000**（Web UI 与 API 共用同一个监听端口，与 Dockerfile 一致） |
+| Web UI | `http://<host>:8000/`（HashRouter，页面入口 `/#/chat`、`/#/settings`、`/#/project/<id>`） |
+| API | `http://<host>:8000/api/v1/…`，OpenAPI：`/docs`、`/openapi.json` |
+| 健康检查 | `GET /health`、`GET /api/health/`、`GET /api/v1/health/` |
+| 数据库 | `data/autoclip.db`（SQLite，WAL） |
+| 任务队列 | Redis `redis://127.0.0.1:6379/0` + Celery worker（队列 `celery,processing,video,notification,upload`） |
+| 数据目录 | `data/`（`AUTOCLIP_DATA_DIR`） |
+| 运行模式 | `create_app(mode="web")`，即 Docker / 自托管使用的同一条代码路径 |
+
+> 桌面端（Tauri）仍然按原仓库方式打包；本部署跑的是 **web 模式**，也就是 `Dockerfile` +
+> `docker-compose.yml` 里那套 Web UI + API + Worker 的组合。
+
+---
+
+## 1. 进程组成
+
+```
+浏览器 ──► :8000  uvicorn backend.main:app (FastAPI, 240 个路由)
+                     │  ├─ /api/v1/*          业务 API
+                     │  └─ /               前端构建产物 frontend/dist
+                     ├─► SQLite  data/autoclip.db
+                     └─► Redis :6379 ──► Celery worker（流水线 / 视频处理 / 通知 / 上传）
+```
+
+三部分缺一不可：
+
+* **API** 负责建项目、切片、设置、发布、AI 助手。
+* **Celery worker** 负责真正耗时的流水线（大纲 → 时间点 → 评分 → 标题 → 聚类 → 视频）。
+  没有 worker 时项目会一直停在 `pending`，界面上看起来像“没反应”。
+* **Redis** 是 broker；`simple_progress` 在 Redis 掉线时会降级到 `data/progress.db`，但 Celery 任务仍需要 broker。
+
+---
+
+## 2. 从零复现（Linux，Python 3.11）
+
+```bash
+# 1) 后端依赖
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+
+# 2) 前端构建（构建产物由 FastAPI 直接托管）
+cd frontend && npm ci && npm run build && cd ..
+
+# 3) Redis（有系统 redis-server 就直接用；本沙箱用 redislite 自带的二进制）
+.venv/bin/pip install redislite
+.venv/lib/python3.11/site-packages/redislite/bin/redis-server \
+    --port 6379 --bind 0.0.0.0 --dir /tmp/autoclip-redis --appendonly yes
+
+# 4) Celery worker
+REDIS_URL=redis://127.0.0.1:6379/0 DATABASE_URL=sqlite:///./data/autoclip.db \
+  .venv/bin/celery -A backend.core.celery_app worker \
+  --loglevel=info --concurrency=2 -Q celery,processing,video,notification,upload
+
+# 5) Web 服务（前端 + API 同一个端口）
+REDIS_URL=redis://127.0.0.1:6379/0 \
+DATABASE_URL=sqlite:///./data/autoclip.db \
+AUTOCLIP_DATA_DIR=$PWD/data \
+ENVIRONMENT=production DEBUG=false \
+  .venv/bin/python -m uvicorn backend.main:app \
+  --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips '*'
+```
+
+`--proxy-headers` 是必须的：平台/反代会改写 `Host` 与 `Origin`，后端要据此判断同源写请求
+（`backend/core/local_origin_guard.py`）。在自定义域名后面部署时，把它们加进
+`AUTOCLIP_ALLOWED_ORIGINS`（逗号分隔）。
+
+---
+
+## 3. 媒体工具（ffmpeg / ffprobe）
+
+后端通过 `backend/utils/ffmpeg_utils.py` 解析二进制，顺序是：
+
+1. `AUTOCLIP_FFMPEG_PATH` / `AUTOCLIP_FFPROBE_PATH`（或 `FFMPEG_PATH` / `FFPROBE_PATH`）
+2. 仓库/安装目录 `resources/ffmpeg/{ffmpeg,ffprobe}`
+3. `PATH`
+
+Docker 镜像里由 Debian 包提供。本沙箱没有 apt，也没有可下载的静态 ffprobe（出网只放行
+PyPI/GitHub），所以：
+
+* `ffmpeg` 用 PyPI `imageio-ffmpeg` 自带的静态构建；
+* `ffprobe` 用 `.venv/bin/ffprobe`（一个基于 **PyAV** 的 ffprobe 兼容实现，支持
+  `-show_streams/-show_format/-show_entries/-select_streams/-of json|csv=p=0`）。
+
+真实探测已验证：
+
+```
+MaterialProbe(state=readable, duration=531.301917, audio=True, width=960, height=540)
+```
+
+**能在有 apt 的机器上装真 ffprobe 时，一定优先用真的**：`apt-get install ffmpeg` 后把
+`AUTOCLIP_FFMPEG_PATH/AUTOCLIP_FFPROBE_PATH` 指向系统二进制即可，Shim 只有兜底作用。
+
+---
+
+## 4. AI 服务商配置
+
+流水线与 AI 助手共用同一份服务商配置，两种填法：
+
+1. **界面**：`/#/settings` → 服务商与模型，填 API Key / Base URL / 模型名后「测试连接」。
+   保存在数据目录的模型设置文档里，热加载，不用重启。
+2. **环境变量**（无界面时）：`LLM_PROVIDER`、`API_MODEL_NAME`、
+   `API_DASHSCOPE_API_KEY` / `API_OPENAI_API_KEY` + `OPENAI_BASE_URL` 等，见 `env.example`。
+
+当前实例**没有填入任何 Key**，因此：
+
+* 页面能正常浏览、项目/切片/缩略图/播放都可用（示例项目已生成 3 条真实切片）；
+* 需要调用大模型的步骤（重新分析、AI 助手回答）会返回一条明确的
+  「尚未配置可用的 AI 服务商」提示，而不是假数据。
+
+`python -m backend.cli doctor` 的当前输出：
+
+```
+✓ ffmpeg   .venv/bin/ffmpeg
+✗ whisper  未安装（无字幕视频需要；桌面端可一键安装）
+✗ 模型       dashscope · qwen-plus  未配置 API Key
+```
+
+---
+
+## 5. AI 助手（本分支新增）
+
+**入口**：顶部导航「AI 助手」→ `/#/chat`。
+
+### 能做什么
+
+* 真流式回答：直接消费服务商的 `stream: true` SSE，token 到达即渲染；可随时「停止」，
+  已生成的部分会保存。
+* 会话持久化：`chat_sessions` / `chat_messages` 两张表，刷新或重启后仍在；支持改名、删除。
+* 项目上下文：会话可关联一个项目，助手能看到项目状态、时长、每条切片的时间码/评分/标题/
+  推荐理由/标签、合集结构，因此可以直接问“评分最高的三条为什么高”“帮我排本周发布计划”。
+* 可调参数：每个会话可单独设置模型、温度、系统提示词（留空则用内置模板 + 项目上下文）。
+* 错误的可操作性：缺少 Key、401/429、TLS/网络失败都会翻译成能照着做的中文提示，
+  并原样落库，刷新后仍能看到失败原因。
+* 20 种语言的界面文案（新增文案已补齐全部 locale，`frontend/tests/i18n.test.cjs` 校验）。
+
+### API
+
+| 方法 | 路径 | 说明 |
+| :--- | :--- | :--- |
+| GET | `/api/v1/chat/status` | 是否已配置、当前服务商/模型、是否支持流式 |
+| GET | `/api/v1/chat/sessions` | 会话列表 |
+| POST | `/api/v1/chat/sessions` | 新建（可带 `project_id` / `model` / `temperature` / `system_prompt`） |
+| GET | `/api/v1/chat/sessions/{id}` | 会话详情 + 全部消息 |
+| PATCH | `/api/v1/chat/sessions/{id}` | 改标题/关联项目/模型/温度/系统提示词 |
+| DELETE | `/api/v1/chat/sessions/{id}` | 删除（消息级联删除） |
+| POST | `/api/v1/chat/sessions/{id}/messages` | 发消息；`stream=true` 返回 SSE，`false` 返回整包 JSON |
+| POST | `/api/v1/chat/sessions/{id}/regenerate` | 重新生成最后一条回答 |
+
+SSE 事件：`meta`（消息 id / 模型 / 是否流式）→ `delta`（增量文本，可多次）→ `done`
+（完整内容 + usage）或 `error`（`code` + `message`）。
+
+示例：
+
+```bash
+SID=$(curl -s -X POST localhost:8000/api/v1/chat/sessions \
+      -H 'Content-Type: application/json' -d '{}' | python3 -c 'import json,sys;print(json.load(sys.stdin)["id"])')
+curl -N -X POST "localhost:8000/api/v1/chat/sessions/$SID/messages" \
+     -H 'Content-Type: application/json' \
+     -d '{"content":"这个项目里评分最高的一条切片，帮我写发布文案","stream":true}'
+```
+
+### 代码位置
+
+| 层 | 文件 |
+| :--- | :--- |
+| 数据模型 | `backend/models/chat.py` |
+| 数据访问 | `backend/repositories/chat_repository.py` |
+| 业务/流式 | `backend/services/chat_service.py` |
+| HTTP | `backend/api/v1/chat.py` |
+| 页面 | `frontend/src/features/chat/ChatPage.tsx`、`chatApi.ts`、`Markdown.tsx`、`chat.css` |
+| 测试 | `backend/tests/test_chat_assistant.py`（11 例，含真实本地 SSE 服务端）<br>`frontend/tests/chat-sse.test.cjs`（4 例：SSE 分片解析、错误透传、Markdown 与链接白名单） |
+
+---
+
+## 6. 本次顺手修掉的问题
+
+1. `backend/api/v1/settings.py` 里 **两个同名同路径** 的 `POST /settings/paths/data-directory`
+   处理器（一个是查询参数版、一个是 JSON body 版）。后注册的那个永远不会被调用，
+   `openapi.json` 还会报 duplicate operationId。现在合并成一个，两种入参都接受。
+2. `.gitignore` 补上 `data/*.lock`、`data/*.db-wal`、`data/*.db-shm`，避免运行时锁文件/wal 被误提交。
+
+---
+
+## 7. 已执行的验证
+
+* 后端：`pytest backend/tests`（见本轮运行结果）；AI 助手 11 例、设置/模型/ffmpeg 相关 135 例全绿。
+* 前端：`npm test` 1178 例（含新增 4 例）；`npx tsc --noEmit` 无错误；`npm run build` 通过。
+* 运行时冒烟：
+  * `/health`、`/api/health/`、`/api/v1/health/` → 200；
+  * `openapi.json` → 240 个路径；
+  * 示例项目 `POST /api/v1/example-project/create` → 真实项目 + 3 条切片 + 视频文件；
+  * 视频分段播放 `206 Partial Content`；缩略图用真 ffmpeg 生成成功；
+  * Celery `inspect ping` → `pong`（worker 注册了 13 个任务）；
+  * AI 助手：`status` → 未配置；`POST messages` → `meta` + `error` 事件且落库；
+  * 用本地 mock 上游验证过 **真实流式链路**（`meta`/`delta`×n/`done`、usage、非流式、重新生成）。
+* 关键错误路径：缺少 Key → 可操作提示；上游 401 → `upstream_401` 且不回显密钥；
+  网络/TLS 失败 → 中文提示而非堆栈。
+
+---
+
+## 8. 当前环境的已知限制
+
+* 没有 Docker（沙箱不允许），所以用上面的进程组合代替 compose；`Dockerfile`/`docker-compose.yml`
+  未改动，在有 Docker 的机器上仍可 `docker compose up -d --build`。
+* 本地 Whisper 未安装（需要下载模型），无字幕视频请先用云端 ASR，或在桌面端一键安装 Whisper。
+* 没有配置任何 LLM Key：浏览、项目/切片、媒体、缩略图、AI 助手的错误提示都正常，
+  但生成式步骤需要你填 Key。
+* `.venv/`、`frontend/dist/`、`data/` 属于本机运行产物，不入库（已按仓库原有约定忽略）。

@@ -29,6 +29,7 @@ from .simple_progress import router as simple_progress_router
 # from .environment import router as environment_router  # 文件不存在，暂时注释
 from .settings import router as settings_router
 from .publish import router as publish_router
+from .chat import router as chat_router
 
 # 注册所有路由
 api_router.include_router(health_router, prefix="/health", tags=["health"])
@@ -52,6 +53,7 @@ api_router.include_router(simple_progress_router, tags=["simple-progress"])
 # api_router.include_router(environment_router, tags=["environment"])  # 文件不存在，暂时注释
 api_router.include_router(settings_router, tags=["settings"])
 api_router.include_router(publish_router, tags=["publish"])
+api_router.include_router(chat_router, tags=["chat"])
 
 from .studio import router as studio_router
 api_router.include_router(studio_router, prefix="/studio", tags=["studio"])

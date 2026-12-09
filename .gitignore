@@ -71,6 +71,9 @@ data/autoclip.db
 data/progress.db
 data/*.json
 data/*.port
+data/*.lock
+data/*.db-wal
+data/*.db-shm
 
 # 项目数据目录（包含用户上传的视频和生成的文件）
 data/projects/

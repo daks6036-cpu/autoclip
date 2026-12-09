@@ -9,6 +9,7 @@ import PublishWeekPage from './pages/PublishWeekPage'
 import ImportReview from './features/studio/ImportReview'
 import StudioEditor from './features/studio/StudioEditor'
 import SettingsPage from './pages/SettingsPage'
+import ChatPage from './features/chat/ChatPage'
 import SettingsReturnListener from './features/studio/SettingsReturnListener'
 import KeyGuidePrompt from './features/settings/KeyGuidePrompt'
 import QuitGuard from './features/studio/quitGuard'
@@ -68,6 +69,7 @@ function App() {
             <Route path="/project/:id/publish/:clipId" element={<PublishClipPage />} />
             <Route path="/project/:id/publish" element={<PublishListPage />} />
             <Route path="/project/:id" element={<ProjectDetailPage />} />
+            <Route path="/chat" element={<ChatPage />} />
             <Route path="/settings" element={<SettingsPage />} />
           </Routes>
         </Content>
