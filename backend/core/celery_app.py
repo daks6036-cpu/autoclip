@@ -76,8 +76,22 @@ class CeleryConfig:
 celery_app.config_from_object(CeleryConfig)
 
 
+LOCAL_TASK_VALUES = {"1", "true", "yes", "on"}
+
+
 def _is_desktop_mode() -> bool:
     return os.getenv("AUTOCLIP_DESKTOP_MODE", "").lower() in {"1", "true", "yes"}
+
+
+def tasks_run_locally() -> bool:
+    """任务是否在当前进程里跑（不需要 broker / worker）。
+
+    两种情况：桌面安装包（没有 Redis），以及单进程部署
+    （``AUTOCLIP_LOCAL_TASKS=1``，由一个 uvicorn 进程同时提供 API 和任务执行）。
+    """
+    if _is_desktop_mode():
+        return True
+    return os.getenv("AUTOCLIP_LOCAL_TASKS", "").strip().lower() in LOCAL_TASK_VALUES
 
 
 class _LocalAsyncResult:
@@ -106,7 +120,7 @@ class DesktopAwareTask(celery_app.Task):
     """
 
     def apply_async(self, args=None, kwargs=None, task_id=None, **options):
-        if _is_desktop_mode():
+        if tasks_run_locally():
             import threading
             import uuid
 
@@ -129,15 +143,55 @@ class DesktopAwareTask(celery_app.Task):
         return super().apply_async(args=args, kwargs=kwargs, task_id=task_id, **options)
 
     def update_state(self, task_id=None, state=None, meta=None, **kwargs):
-        # 桌面模式没有 Redis 结果后端；任务里的 self.update_state() 会直接 ConnectionRefused，
+        # 本地执行时没有 Redis 结果后端；任务里的 self.update_state() 会直接 ConnectionRefused，
         # 把整条导入任务拖死。用户可见进度走 simple_progress，这里丢弃即可
-        if _is_desktop_mode():
+        if tasks_run_locally():
             return None
         return super().update_state(task_id=task_id, state=state, meta=meta, **kwargs)
 
 
-# 桌面模式下让所有 @celery_app.task 使用上面的本地执行基类
+# 桌面模式 / 单进程模式下让所有 @celery_app.task 使用上面的本地执行基类
 celery_app.Task = DesktopAwareTask
+
+
+def _resolve_registered_task(name: str):
+    """按名字取已注册任务；兼容 `tasks.x.y` 这种历史写法。"""
+    try:
+        celery_app.loader.import_default_modules()
+    except Exception:  # noqa: BLE001 - 导入失败时退回原名字查表
+        pass
+    tasks = celery_app.tasks
+    for candidate in (name, f"backend.{name}"):
+        task = tasks.get(candidate)
+        if task is not None:
+            return task
+    suffix = f".{name}"
+    for key, task in tasks.items():
+        if key.endswith(suffix):
+            return task
+    return None
+
+
+_original_send_task = celery_app.send_task
+
+
+def _send_task_with_local_support(name, args=None, kwargs=None, task_id=None, **options):
+    """本地执行模式下的 send_task：按名字找到任务，交给本地线程执行。
+
+    `send_task` 不经过 Task 类，所以 DesktopAwareTask.apply_async 拦不到它。
+    单进程部署里没有 broker，这里必须自己转发；远端模式行为完全不变。
+    """
+    if tasks_run_locally():
+        task = _resolve_registered_task(name)
+        if task is not None:
+            return task.apply_async(args=args, kwargs=kwargs, task_id=task_id, **options)
+        logging.getLogger(__name__).warning(
+            "本地执行模式下找不到任务 %s，已退回队列派发（需要 broker）", name
+        )
+    return _original_send_task(name, args=args, kwargs=kwargs, task_id=task_id, **options)
+
+
+celery_app.send_task = _send_task_with_local_support
 
 # 自动发现任务
 celery_app.autodiscover_tasks([

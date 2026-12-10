@@ -1,7 +1,8 @@
 # AutoClip 部署说明（本分支实际运行的实例）
 
 本文记录 **这套代码在服务器上真实运行的形态**：不是演示页，不是 mock，前端是 `frontend/` 的真实
-React 构建产物，后端是 `backend/` 的真实 FastAPI + Celery，数据落在真实的 SQLite 库里。
+React 构建产物，后端是 `backend/` 的真实 FastAPI（任务默认在进程内执行，需要时可切换成 Redis + Celery），
+数据落在真实的 SQLite 库里。
 
 | 项目 | 值 |
 | :--- | :--- |
@@ -10,35 +11,61 @@ React 构建产物，后端是 `backend/` 的真实 FastAPI + Celery，数据落
 | API | `http://<host>:8000/api/v1/…`，OpenAPI：`/docs`、`/openapi.json` |
 | 健康检查 | `GET /health`、`GET /api/health/`、`GET /api/v1/health/` |
 | 数据库 | `data/autoclip.db`（SQLite，WAL） |
-| 任务队列 | Redis `redis://127.0.0.1:6379/0` + Celery worker（队列 `celery,processing,video,notification,upload`） |
+| 任务执行 | **单进程**：任务在 API 进程内的后台线程执行（`AUTOCLIP_LOCAL_TASKS=1`）<br>可选：Redis + Celery worker（`--celery`，多机/多用户时用） |
 | 数据目录 | `data/`（`AUTOCLIP_DATA_DIR`） |
 | 运行模式 | `create_app(mode="web")`，即 Docker / 自托管使用的同一条代码路径 |
 
-> 桌面端（Tauri）仍然按原仓库方式打包；本部署跑的是 **web 模式**，也就是 `Dockerfile` +
-> `docker-compose.yml` 里那套 Web UI + API + Worker 的组合。
+> 桌面端（Tauri）仍然按原仓库方式打包；本部署跑的是 **web 模式**（`create_app(mode="web")`），
+> 与 `Dockerfile` / `docker-compose.yml` 同一条代码路径，区别只是任务的消费方式。
 
 ---
 
-## 1. 进程组成
+## 1. 进程组成（一个进程跑完全部）
 
 ```
-浏览器 ──► :8000  uvicorn backend.main:app (FastAPI, 240 个路由)
-                     │  ├─ /api/v1/*          业务 API
-                     │  └─ /               前端构建产物 frontend/dist
-                     ├─► SQLite  data/autoclip.db
-                     └─► Redis :6379 ──► Celery worker（流水线 / 视频处理 / 通知 / 上传）
+浏览器 ──► :8000  python scripts/ops/serve_all.py
+                     └─ backend.main:app (FastAPI, 245 个路由)
+                           ├─ /api/v1/*        业务 API
+                           ├─ /              前端构建产物 frontend/dist
+                           ├─ SQLite  data/autoclip.db
+                           ├─ data/progress.db   进度（Redis 不在就用它）
+                           └─ 后台线程         流水线 / 视频 / 通知 / 上传任务
 ```
 
-三部分缺一不可：
+**一个进程、一个端口，不需要 Redis，也不需要 Celery worker。** 任务的派发方式没变
+（`task.delay()` / `apply_async()` / `send_task()` 照旧），只是在这些调用下面把消息交给
+当前进程的后台线程执行（`backend/core/celery_app.py` 里的 `tasks_run_locally()`），
+进度写 SQLite，前端照常轮询。
 
-* **API** 负责建项目、切片、设置、发布、AI 助手。
-* **Celery worker** 负责真正耗时的流水线（大纲 → 时间点 → 评分 → 标题 → 聚类 → 视频）。
-  没有 worker 时项目会一直停在 `pending`，界面上看起来像“没反应”。
-* **Redis** 是 broker；`simple_progress` 在 Redis 掉线时会降级到 `data/progress.db`，但 Celery 任务仍需要 broker。
+需要多机、多用户、任务隔离时改回队列拓扑：`serve_all.py --celery`（或 `scripts/ops/run_web.sh`），
+再启动 Redis + worker，代码路径完全一样，只是任务由 worker 消费。
+
+### 为什么能共用一个进程
+
+* `process_video_pipeline` 本身是「在任务内同步跑完整条流水线」，不依赖 worker 的隔离；
+  它调用 ffmpeg 等外部进程，所以不会卡住事件循环。
+* 进度不是 Celery 状态，而是 `simple_progress` 写库（Redis 缺失时自动用 `data/progress.db`）。
+* 任务线程是 daemon，进程退出时 `child_guard` 会回收子进程，不会留下孤立的 ffmpeg。
 
 ---
 
 ## 2. 从零复现（Linux，Python 3.11）
+
+### 2.1 单进程（推荐，一条命令）
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+cd frontend && npm ci && npm run build && cd ..
+
+AUTOCLIP_ALLOWED_ORIGINS='https://*.e2b.app' \
+  .venv/bin/python scripts/ops/serve_all.py --port 8000
+```
+
+脚本会自己设置 `AUTOCLIP_DATA_DIR` / `DATABASE_URL` / `AUTOCLIP_LOCAL_TASKS`，
+按「环境变量 → resources/ → .venv/bin → PATH」找 ffmpeg / ffprobe（找不到会打印出来），
+并拒绝在 `frontend/dist` 缺失时启动。当前这台服务器就是这条命令。
+
+### 2.2 队列拓扑（Redis + Celery，可选）
 
 ```bash
 # 1) 后端依赖
@@ -59,8 +86,8 @@ REDIS_URL=redis://127.0.0.1:6379/0 DATABASE_URL=sqlite:///./data/autoclip.db \
   --loglevel=info --concurrency=2 -Q celery,processing,video,notification,upload
 
 # 5) Web 服务（前端 + API 同一个端口）
-#    也可以用仓库里的入口脚本，它带上同样的环境变量与代理头参数：
-#    PORT=8000 AUTOCLIP_ALLOWED_ORIGINS='https://*.e2b.app' ./scripts/ops/run_web.sh
+#    可以直接用脚本：PORT=8000 AUTOCLIP_ALLOWED_ORIGINS='https://*.e2b.app' ./scripts/ops/run_web.sh
+#    或者 serve_all.py --celery（同样的环境变量与代理头）
 
 REDIS_URL=redis://127.0.0.1:6379/0 \
 DATABASE_URL=sqlite:///./data/autoclip.db \
@@ -211,7 +238,11 @@ curl -N -X POST "localhost:8000/api/v1/chat/sessions/$SID/messages" \
   > 说明这些失败是环境缺失，而不是这次改动引入的。
 * 本轮改动相关：AI 助手 11 例、设置/模型/ffmpeg 相关 135 例、来源守卫（含新增通配 7 例）全部通过。
 * 前端：`npm test` 1178 例（含新增 4 例）；`npx tsc --noEmit` 无错误；`npm run build` 通过。
-* 线上冒烟（8000）：`/`、`/assets/index-*.js`、`/openapi.json`（245 条路径）、`/health`、
+* 单进程执行实测（`scripts/ops/serve_all.py`，独立数据目录）：上传一段 20 秒测试视频 + SRT →
+  导入任务与流水线都在同一个进程里跑完（日志：`本地执行：已在后台线程启动视频流水线`），
+  最后停在 ANALYZE 阶段并报 `llm_not_configured`（没有 API Key 时的真实结果），全程无 Redis、无 worker。
+  线上 8000 用同一条命令复测：建项目 → 任务执行 → 状态 `failed` + 与上面一致的错误 → 删除项目，数据未受影响。
+* 线上冒烟（8000，此时 Redis 与 Celery worker 已停）：`/`、`/assets/index-*.js`、`/openapi.json`（245 条路径）、`/health`、
   `/api/v1/chat/status`、`/api/v1/chat/sessions`、项目详情、切片列表（3 条）、
   `POST /api/v1/projects/{id}/generate-thumbnail` 全部 200/201；`celery inspect ping` → pong。
 * 运行时冒烟：

@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# AutoClip Web 部署入口：一个监听端口同时提供 API 和构建好的前端（与 Dockerfile 的 CMD 一致）。
+# AutoClip Web 部署入口（队列拓扑：Redis + Celery worker）。
+#
+# 单进程部署请用 scripts/ops/serve_all.py：一个进程同时跑 API、前端和任务，不需要 Redis/worker。
+# 这个脚本是「队列模式」的启动器：一个监听端口同时提供 API 和构建好的前端（与 Dockerfile 的 CMD 一致）。
 #
 #   ./scripts/ops/run_web.sh            # 监听 0.0.0.0:8000
 #   PORT=8080 ./scripts/ops/run_web.sh  # 换端口
@@ -8,6 +11,7 @@
 #   1) .venv 已装 requirements.txt（见 DEPLOY.md）
 #   2) frontend/dist 已构建（cd frontend && npm ci && npm run build）
 #   3) Redis 在跑，且 Celery worker 已启动（否则项目会停在 pending）
+#      —— 不想跑这两个就用 serve_all.py 的单进程模式
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"

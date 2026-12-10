@@ -166,7 +166,11 @@ def create_app(mode: str = "web") -> FastAPI:
                     logger.exception("Studio 中断任务自动续跑失败，用户可在界面手动重试")
             logger.info("桌面模式：使用本地队列和 SQLite")
         else:
-            logger.info("Web 模式：使用 Redis/Celery")
+            from backend.core.celery_app import tasks_run_locally
+            if tasks_run_locally():
+                logger.info("Web 模式：任务在当前进程内执行（无需 Redis / Celery worker）")
+            else:
+                logger.info("Web 模式：使用 Redis/Celery")
         
         logger.info("WebSocket 网关服务已禁用，使用新的简化进度系统")
     
