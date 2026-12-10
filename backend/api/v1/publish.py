@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import asyncio
+import ssl
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
@@ -126,6 +127,24 @@ class CoverGenerateBody(BaseModel):
     sync: bool = Field(False, description="True 时同步生成（测试用）；默认后台任务")
 
 
+def _is_network_error(exc: Exception) -> bool:
+    """网络层失败（连不上、TLS 被断、超时）不该以 500 冒出去，也不该回显底层报文。"""
+    network_types = (ConnectionError, TimeoutError, ssl.SSLError, OSError)
+    try:
+        import requests
+        network_types = network_types + (requests.exceptions.RequestException,)
+    except Exception:  # noqa: BLE001 - requests 一定装了，这里只是保险
+        pass
+    return isinstance(exc, network_types)
+
+
+NETWORK_ERROR_DETAIL = "连接发布服务失败（网络或代理不可用），请检查网络后重试。"
+
+
+def _network_error(exc: Exception, service: str) -> HTTPException:
+    return HTTPException(status_code=503, detail=f"{NETWORK_ERROR_DETAIL}（{service}）")
+
+
 def _bili_error(exc: Exception) -> HTTPException:
     if isinstance(exc, bili.BilibiliError):
         code = exc.status_code if exc.status_code in (400, 401, 403, 404, 429) else 400
@@ -136,6 +155,8 @@ def _bili_error(exc: Exception) -> HTTPException:
 
 
 def _zernio_error(exc: Exception) -> HTTPException:
+    if _is_network_error(exc):
+        return _network_error(exc, "Zernio")
     if isinstance(exc, zernio.ZernioError):
         code = exc.status_code if exc.status_code in (400, 401, 402, 403, 404, 409, 422, 429) else 400
         return HTTPException(status_code=code, detail=str(exc))
@@ -145,6 +166,8 @@ def _zernio_error(exc: Exception) -> HTTPException:
 
 
 def _bsky_error(exc: Exception) -> HTTPException:
+    if _is_network_error(exc):
+        return _network_error(exc, "Bluesky")
     if isinstance(exc, bsky.BlueskyError):
         code = exc.status_code if exc.status_code in (400, 401, 403, 404, 429) else 400
         return HTTPException(status_code=code, detail=str(exc))
@@ -154,6 +177,8 @@ def _bsky_error(exc: Exception) -> HTTPException:
 
 
 def _http_error(e: Exception) -> HTTPException:
+    if _is_network_error(e):
+        return _network_error(e, "发布服务")
     if isinstance(e, up.UploadPostError):
         code = e.status_code if e.status_code in (401, 402, 403, 404, 409, 422, 429) else 400
         return HTTPException(status_code=code, detail=str(e))

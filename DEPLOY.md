@@ -243,6 +243,11 @@ curl -N -X POST "localhost:8000/api/v1/chat/sessions/$SID/messages" \
 
 ---
 
+4. 发布连接器连不上时（沙箱没有出网 / TLS 被断）以前回 **500 + urllib3 原始报文**，
+   界面上会显示 `HTTPSConnectionPool(host='zernio.com'…)`。现在统一映射成
+   **503 + 「连接发布服务失败（网络或代理不可用），请检查网络后重试。」**，
+   覆盖 Zernio / Bluesky / Upload-Post；`backend/tests/test_publish_network_errors.py` 锁住这个行为。
+
 ## 7. 已执行的验证
 
 * 后端全量：`PATH=.venv/bin:$PATH pytest backend/tests` → **5724 passed / 10 failed / 7 skipped（23 分 01 秒）**。
