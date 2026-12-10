@@ -206,13 +206,6 @@ api.interceptors.response.use(
   }
 )
 
-export interface UploadFilesRequest {
-  video_file: File
-  srt_file?: File
-  project_name: string
-  video_category?: string
-}
-
 export interface VideoCategory {
   value: string
   name: string
@@ -452,44 +445,6 @@ export const projectApi = {
     const project = await api.get<unknown, Project>(`/projects/${id}`)
     workflow.rememberProject(id, projectProperties(project))
     return project
-  },
-
-  // 上传文件并创建项目
-  uploadFiles: async (data: UploadFilesRequest): Promise<Project> => {
-    const formData = new FormData()
-    formData.append('video_file', data.video_file)
-    if (data.srt_file) {
-      formData.append('srt_file', data.srt_file)
-    }
-    formData.append('project_name', data.project_name)
-    if (data.video_category) {
-      formData.append('video_category', data.video_category)
-    }
-    
-    try {
-      const project = await observeOperation('import', { source_type: 'upload' }, () => api.post<unknown, Project>('/projects/upload', formData, {
-        headers: {
-          'Content-Type': 'multipart/form-data',
-        },
-      }), (created, startedAt, props) => {
-        workflow.rememberProject(created.id, { material_origin: 'user' })
-        workflow.watch('project', created.id, undefined, startedAt)
-        captureBusinessEvent('import_finished', { ...props, project_id: created.id, outcome: 'success', stage: 'upload_received', legacy: true })
-      })
-      trackVideoImported({
-        source: 'upload',
-        fileType: data.video_file?.type || undefined,
-        sizeBytes: data.video_file?.size,
-      })
-      return project
-    } catch (error: any) {
-      trackProcessingFailed({
-        stage: 'import',
-        message: error?.message,
-        code: error?.response?.status,
-      })
-      throw error
-    }
   },
 
   // 删除项目

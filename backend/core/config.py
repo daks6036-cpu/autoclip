@@ -151,4 +151,15 @@ if __name__ == "__main__":
     print(f"数据库URL: {get_database_url()}")
     print(f"Redis URL: {get_redis_url()}")
     print(f"API配置: {get_model_config()}")
-    print(f"处理配置: {get_processing_config()}") 
+    print(f"处理配置: {get_processing_config()}")
+
+# 切片服务默认只从链接取素材：Web 端不接收本地视频上传。
+# 桌面应用（本地回放/录制素材）始终允许；自托管想恢复文件导入时设
+# AUTOCLIP_ALLOW_FILE_IMPORT=1（见 DEPLOY.md）。
+TRUE_VALUES = {"1", "true", "yes", "on"}
+
+
+def file_import_allowed(mode: str | None = None) -> bool:
+    if (mode or os.getenv("AUTOCLIP_MODE", "")).strip().lower() == "desktop":
+        return True
+    return os.getenv("AUTOCLIP_ALLOW_FILE_IMPORT", "").strip().lower() in TRUE_VALUES

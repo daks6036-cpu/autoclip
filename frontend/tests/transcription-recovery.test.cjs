@@ -1506,7 +1506,7 @@ const Btn = ({ children, onClick, disabled, loading }) => h('button', { type: 'b
 const okCheck = { ok: true, code: 'ok', repair: 'none' }
 const READY = { analysis_mode: 'auto', ready: true, checks: { analysis: okCheck, transcription: okCheck, visual: okCheck, ffmpeg: okCheck } }
 
-function mount({ readiness, importImpl, dropZone = false, autostart = false, speech = {}, clock, navigate = () => {}, pasteStart = {} }) {
+function mount({ readiness, importImpl, dropZone = false, autostart = false, speech = {}, clock, navigate = () => {}, pasteStart = {}, previewRoute = 'platform_subtitle' }) {
   const calls = []
   const realErrorText = load('errorText.ts', {})
   const mocks = {
@@ -1516,7 +1516,7 @@ function mount({ readiness, importImpl, dropZone = false, autostart = false, spe
     'react-router-dom': { useNavigate: () => navigate },
     '../../ui': { Btn, Segmented: () => null, Dialog: () => null, StatusDot: ({ label }) => h('span', null, label) },
     './LiveReplayPicker': { default: () => null }, './PlatformPicker': { default: () => null },
-    './api': { studioApi: { inspectUrl: async () => ({ title: 't', duration: 60, preview_route: 'platform_subtitle', has_manual_subtitle: true, has_audio: true }), readiness, readinessProbe: signal => readiness(signal), import: body => { calls.push(body); return importImpl(body) } }, ...realErrorText },
+    './api': { studioApi: { inspectUrl: async () => ({ title: 't', duration: 60, preview_route: previewRoute, has_manual_subtitle: previewRoute === 'platform_subtitle', has_audio: true }), readiness, readinessProbe: signal => readiness(signal), import: body => { calls.push(body); return importImpl(body) } }, ...realErrorText },
     '../../analytics/studio': { trackQuickOutputPlatforms() {}, trackAsrReadiness() {}, trackOneClickStarted() {}, trackImportPreviewShown() {}, trackOneClickUndone() {}, trackAutoChoiceOverridden() {} },
     '../../analytics/workflow': { telemetryId: () => 't-importflow-aaaaaaaa' },
     '../../analytics/flags': { useFlag: () => false, flagEnabled: name => dropZone && name === 'import_drop_zone', flagValue: name => autostart && name === 'one_click_paste_start' ? 'autostart' : 'button', flagAssigned: () => false, featureSnapshot: () => ({}) },
@@ -1611,11 +1611,11 @@ test('R20 #167: an ordinary 422 shows the error line, not the gate dialog', asyn
   act(() => view.root.unmount())
 })
 
-function dropFile(host, name) {
+// 素材只从链接来：拖入本地文件不再被接收，这里拖的是链接。
+function dropUrl(host, url) {
   const zone = host.querySelector('.ac-dropzone')
-  const file = new window.File(['x'], name, { type: 'video/mp4' })
   const event = new window.Event('drop', { bubbles: true, cancelable: true })
-  Object.defineProperty(event, 'dataTransfer', { value: { files: [file], getData: () => '' } })
+  Object.defineProperty(event, 'dataTransfer', { value: { files: [], getData: type => (type === 'text/uri-list' ? url : '') } })
   return act(async () => { zone.dispatchEvent(event) })
 }
 function pasteText(text) {
@@ -1631,61 +1631,57 @@ function hangingProbe() {
 }
 const removeButton = host => [...host.querySelectorAll('button')].find(b => b.textContent === '移除')
 
-test('R21 #166: drop and global paste during the re-probe cannot swap the source; the shown file is the uploaded one', async () => {
+test('R21 #166: drop and global paste during the re-probe cannot swap the source; the shown link is the submitted one', async () => {
   const probe = hangingProbe()
   const view = await render({ readiness: probe.readiness, importImpl: async () => ({ project_id: 'p' }), dropZone: true })
-  await dropFile(view.host, 'first.mp4')
-  assert.match(view.host.textContent, /first\.mp4/)
+  const first = 'https://youtube.com/watch?v=first'
+  await dropUrl(view.host, first)
+  assert.equal(view.host.querySelector('textarea').value, first)
   await act(async () => { startButton(view.host).click() })
   assert.equal(probe.pending.length, 1)
-  await dropFile(view.host, 'second.mp4')
+  await dropUrl(view.host, 'https://youtube.com/watch?v=second')
   await pasteText('https://youtube.com/watch?v=other')
-  assert.match(view.host.textContent, /first\.mp4/)
-  assert.doesNotMatch(view.host.textContent, /second\.mp4/)
-  assert.equal(view.host.querySelector('textarea').value, '')
+  assert.equal(view.host.querySelector('textarea').value, first)
+  assert.doesNotMatch(view.host.textContent, /watch\?v=second/)
   for (let i = 0; i < 3; i++) await act(async () => { probe.pending.shift()(new Error('down')) })
   await act(async () => {})
   assert.equal(view.calls.length, 1)
-  assert.equal(view.calls[0].get('video').name, 'first.mp4')
-  assert.equal(view.calls[0].get('url'), null)
+  assert.equal(view.calls[0].get('url'), first)
+  assert.equal(view.calls[0].get('video'), null)
   act(() => view.root.unmount())
 })
 
-test('R21 #177: 移除 is locked while waiting, and a failed import releases the lock', async () => {
+test('R21 #177: the link field is locked while waiting, and a failed import releases the lock', async () => {
   const probe = hangingProbe()
   const view = await render({ readiness: probe.readiness, importImpl: async () => { throw axios422('视频文件为空，请重新选择') }, dropZone: true })
-  await dropFile(view.host, 'first.mp4')
-  assert.equal(removeButton(view.host).disabled, false)
+  await typeUrl(view.host, 'https://youtube.com/watch?v=first')
   await act(async () => { startButton(view.host).click() })
-  assert.equal(removeButton(view.host).disabled, true)
   assert.equal(view.host.querySelector('textarea').disabled, true)
   for (let i = 0; i < 3; i++) await act(async () => { probe.pending.shift()(new Error('down')) })
   await act(async () => {})
   assert.equal(view.calls.length, 1)
   assert.equal(view.host.querySelector('[role=alert]').textContent, '视频文件为空，请重新选择')
-  assert.equal(removeButton(view.host).disabled, false, 'lock released after the failure')
-  assert.equal(view.host.querySelector('textarea').disabled, false)
+  assert.equal(view.host.querySelector('textarea').disabled, false, 'lock released after the failure')
   assert.equal(startButton(view.host).disabled, false)
-  // and a new source is accepted again
-  await dropFile(view.host, 'second.mp4')
-  assert.match(view.host.textContent, /second\.mp4/)
+  // and a new link is accepted again
+  await typeUrl(view.host, 'https://youtube.com/watch?v=second')
+  assert.equal(view.host.querySelector('textarea').value, 'https://youtube.com/watch?v=second')
   act(() => view.root.unmount())
 })
 
 test('R22 #209: real paste-to-start: an idle paste swaps the source, a paste during submit is refused by the lock', async () => {
   const probe = hangingProbe()
   const view = await render({ readiness: probe.readiness, importImpl: async () => { throw axios422('视频文件为空，请重新选择') }, dropZone: true, autostart: true })
-  await dropFile(view.host, 'first.mp4')
-  await act(async () => { [...view.host.querySelectorAll('button')].find(b => b.textContent === '撤销')?.click() })
+  const first = 'https://youtube.com/watch?v=first'
+  await typeUrl(view.host, first)
   await act(async () => { startButton(view.host).click() })
   assert.equal(probe.pending.length, 1, 'submit is waiting on its readiness re-check')
   await pasteText('https://youtube.com/watch?v=busy')
-  assert.match(view.host.textContent, /first\.mp4/, 'busy paste must not swap the source')
-  assert.equal(view.host.querySelector('textarea').value, '')
+  assert.equal(view.host.querySelector('textarea').value, first, 'busy paste must not swap the source')
   for (let i = 0; i < 3; i++) await act(async () => { probe.pending.shift()(new Error('down')) })
   await act(async () => {})
   assert.equal(view.calls.length, 1)
-  assert.equal(view.calls[0].get('video').name, 'first.mp4')
+  assert.equal(view.calls[0].get('url'), first)
   // lock released by the failure: the same real paste path now takes the link
   await pasteText('https://youtube.com/watch?v=idle')
   assert.equal(view.host.querySelector('textarea').value, 'https://youtube.com/watch?v=idle')
@@ -1802,10 +1798,10 @@ test('#349: from model_missing (no READY first): 一键安装 -> download -> don
   let report = check('whisper_model_missing', { model: 'small' })
   const downloads = []
   const imports = []
-  const view = await render({ clock, dropZone: true, readiness: async () => report,
+  const view = await render({ clock, dropZone: true, previewRoute: 'local_transcription', readiness: async () => report,
     speech: { getModels: async () => [{ name: 'small', status: 'downloading', downloadProgress: 50 }], downloadModel: async model => { downloads.push(model); report = check('whisper_model_downloading', { model }); return {} } },
     importImpl: async body => { imports.push(body); return { project_id: 'p' } } })
-  await dropFile(view.host, 'talk.mp4')
+  await typeUrl(view.host, 'https://youtube.com/watch?v=talk')
   await act(async () => { startButton(view.host).click() }); await act(async () => {})
   assert.equal(view.host.querySelector('[role=alertdialog]').getAttribute('aria-label'), '选择字幕来源')
   assert.equal(imports.length, 0)
@@ -1815,8 +1811,10 @@ test('#349: from model_missing (no READY first): 一键安装 -> download -> don
   assert.match(view.host.textContent, /正在下载转写模型/)
   report = READY
   await clock.advance(2000); await act(async () => {}); await act(async () => {}); await act(async () => {})
+  // 链接导入在下发前还要重跑一次 URL 预览，比原来的本地文件多一个异步回合
+  await act(async () => {}); await act(async () => {}); await clock.advance(2000); await act(async () => {})
   assert.equal(imports.length, 1, 'the import request is sent after the download (was 0: stale readiness reopened the prompt)')
-  assert.equal(imports[0].get('video').name, 'talk.mp4')
+  assert.equal(imports[0].get('url'), 'https://youtube.com/watch?v=talk')
   assert.equal(view.host.querySelector('[role=alertdialog]'), null, 'no install prompt again')
   act(() => view.root.unmount())
 })
@@ -1842,10 +1840,10 @@ test('#370: 下载转写模型 from the list without 生成成片 does not send 
   const clock = fakeClock()
   let report = check('whisper_model_missing', { model: 'small', repair: 'install_whisper' })
   const imports = []
-  const view = await render({ clock, dropZone: true, readiness: async () => report,
+  const view = await render({ clock, dropZone: true, previewRoute: 'local_transcription', readiness: async () => report,
     speech: { getModels: async () => [{ name: 'small', status: 'downloading', downloadProgress: 50 }], downloadModel: async model => { report = check('whisper_model_downloading', { model }); return {} } },
     importImpl: async body => { imports.push(body); return { project_id: 'p' } } })
-  await dropFile(view.host, 'talk.mp4')
+  await typeUrl(view.host, 'https://youtube.com/watch?v=talk')
   const listButton = [...view.host.querySelectorAll('button')].find(b => b.textContent === '下载转写模型')
   assert.ok(listButton)
   await act(async () => { listButton.click() }); await act(async () => {}); await act(async () => {})
@@ -1907,10 +1905,10 @@ test('#372: model download 500 on the page shows failed with retry; polling does
   let report = check('whisper_model_missing', { model: 'small' })
   const downloads = []
   let fail = true
-  const view = await render({ clock, dropZone: true, readiness: async () => report,
+  const view = await render({ clock, dropZone: true, previewRoute: 'local_transcription', readiness: async () => report,
     speech: { downloadModel: async model => { downloads.push(model); if (fail) throw Object.assign(new Error('Request failed with status code 500'), { response: { status: 500 } }); report = check('whisper_model_downloading', { model }); return {} } },
     importImpl: async () => ({ project_id: 'p' }) })
-  await dropFile(view.host, 'talk.mp4')
+  await typeUrl(view.host, 'https://youtube.com/watch?v=talk')
   await act(async () => { startButton(view.host).click() }); await act(async () => {})
   await act(async () => { button(view.host, '一键安装').click() }); await act(async () => {}); await act(async () => {})
   await clock.advance(2000); await clock.advance(2000)

@@ -84,6 +84,7 @@ data/backups/
 data/cache/
 data/shutdown_markers/
 data/diagnostics/
+data/whisper-runtime/
 backend/data/
 
 # 前端依赖与构建产物

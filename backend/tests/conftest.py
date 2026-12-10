@@ -23,6 +23,9 @@ _TEST_DB_DIR = tempfile.mkdtemp(prefix="autoclip-tests-")
 os.environ.setdefault("DATABASE_URL", f"sqlite:///{Path(_TEST_DB_DIR) / 'autoclip.db'}")
 # Prevent background studio tests from spawning daemon uploads to the production diagnostics Worker.
 os.environ.setdefault("AUTOCLIP_DIAGNOSTICS_SYNC", "1")
+# 测试要覆盖本地素材流水线（回放/录制素材），显式打开文件导入；
+# 生产默认是关的（Web 端只收链接）。test_no_video_upload 会自己关掉它。
+os.environ.setdefault("AUTOCLIP_ALLOW_FILE_IMPORT", "1")
 
 
 def pytest_configure(config):

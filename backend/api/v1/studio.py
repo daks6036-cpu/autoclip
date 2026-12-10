@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Optional, Literal
 from urllib.parse import urlparse
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, Query, Request
+from backend.core.config import file_import_allowed
 from fastapi.responses import FileResponse, Response
 from starlette.background import BackgroundTask
 from pydantic import BaseModel, ConfigDict, Field
@@ -300,8 +301,11 @@ async def import_visual(
         raise HTTPException(422, 'invalid_replay_source')
     if replay_source == 'obs' and not obs_capture_id:
         raise HTTPException(422, 'invalid_replay_source')
+    if video is not None and not file_import_allowed(getattr(request.app.state, 'mode', None)):
+        # 这是切片服务：Web 端只接收链接，本地视频文件只服务桌面端的回放/录制素材。
+        raise HTTPException(422, 'file_import_disabled')
     if not twitch_video_id and not obs_capture_id and bool(url) == bool(video):
-        raise HTTPException(422, '请提供一个视频链接或文件')
+        raise HTTPException(422, '请提供一个视频链接')
     from backend.services.studio.templates import registry as template_registry
     if html_template is not None and not template_registry.is_valid_style(html_template):
         raise HTTPException(422, f'不支持的剪辑风格: {html_template}')

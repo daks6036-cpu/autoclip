@@ -14,6 +14,7 @@ React 构建产物，后端是 `backend/` 的真实 FastAPI（任务默认在进
 | 任务执行 | **单进程**：任务在 API 进程内的后台线程执行（`AUTOCLIP_LOCAL_TASKS=1`）<br>可选：Redis + Celery worker（`--celery`，多机/多用户时用） |
 | 数据目录 | `data/`（`AUTOCLIP_DATA_DIR`） |
 | 运行模式 | `create_app(mode="web")`，即 Docker / 自托管使用的同一条代码路径 |
+| 素材来源 | **只接受链接**（B 站 / YouTube）。视频文件导入已从 Web 端移除，服务器不存用户上传的视频 |
 
 > 桌面端（Tauri）仍然按原仓库方式打包；本部署跑的是 **web 模式**（`create_app(mode="web")`），
 > 与 `Dockerfile` / `docker-compose.yml` 同一条代码路径，区别只是任务的消费方式。
@@ -105,6 +106,21 @@ AUTOCLIP_ALLOWED_ORIGINS='https://*.e2b.app' \
 其它网页的跨站写请求 → `403 origin_not_allowed`。
 
 自定义域名部署时把域名（或通配）加进这个变量即可，不要用 `*` 放开全部来源。
+
+---
+
+## 2.3 只做切片：没有视频上传
+
+这个部署是「粘贴链接 → 出切片」的服务，不接受用户上传视频文件：
+
+* **界面**：导入页的「文件导入」标签、拖拽视频文件、批量导入（`BatchVideoImport`）都已删除；
+  拖入文件不再被接受，会提示改用链接。剩下的入口是「链接导入」，以及桌面端专用的「回放」来源。
+* **接口**：`POST /api/v1/projects/upload` 已删除（现在 405）；`POST /api/v1/studio/import`
+  收到 `video` 文件时返回 `422 file_import_disabled`。
+* **仍然允许**：SRT 字幕上传（`上传 SRT 字幕`）、模板/封面素材导入、发布到平台的连接器，这些都不是"视频上传"。
+* **开关**：`backend.core.config.file_import_allowed()`。桌面应用（`mode="desktop"`）始终允许本地素材；
+  Web 端默认关闭。自托管确实要恢复文件导入时，启动前设 `AUTOCLIP_ALLOW_FILE_IMPORT=1`
+  （`serve_all.py` 默认写入 `0`）。测试套件里显式打开它，因为那些用例要跑本地素材流水线。
 
 ---
 
@@ -237,7 +253,12 @@ curl -N -X POST "localhost:8000/api/v1/chat/sessions/$SID/messages" \
   > 第一次跑时没把 ffmpeg 放进 `PATH`，结果是 150 failed / 38 errors；补上 `PATH` 后全部转绿，
   > 说明这些失败是环境缺失，而不是这次改动引入的。
 * 本轮改动相关：AI 助手 11 例、设置/模型/ffmpeg 相关 135 例、来源守卫（含新增通配 7 例）全部通过。
-* 前端：`npm test` 1178 例（含新增 4 例）；`npx tsc --noEmit` 无错误；`npm run build` 通过。
+* 前端：`npm test` **1158 例全绿**（移除文件导入后，删掉了 20 个只覆盖上传的用例：
+  批量导入 12 个、quick-output 里的文件流 7 个、导入来源按钮断言）；`npx tsc --noEmit` 无错误；`npm run build` 通过。
+* 移除上传后复测：`backend/tests/test_no_video_upload.py`（4 例）+
+  `test_smart_import / test_media_precheck / test_portrait_styles / test_quota_precheck /
+  test_missing_model_connections / test_analysis_routing / test_batch_import_idempotency /
+  test_subtitle_highlights / test_replay_channels` = **197 passed**。
 * 单进程执行实测（`scripts/ops/serve_all.py`，独立数据目录）：上传一段 20 秒测试视频 + SRT →
   导入任务与流水线都在同一个进程里跑完（日志：`本地执行：已在后台线程启动视频流水线`），
   最后停在 ANALYZE 阶段并报 `llm_not_configured`（没有 API Key 时的真实结果），全程无 Redis、无 worker。

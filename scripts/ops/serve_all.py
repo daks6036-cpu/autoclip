@@ -9,6 +9,7 @@
   * 打开 ``AUTOCLIP_LOCAL_TASKS=1``：``delay()`` / ``apply_async()`` / ``send_task()``
     都在当前进程的后台线程里执行（backend/core/celery_app.py），进度写 SQLite 供前端轮询；
   * 用 ``DATABASE_URL`` / ``AUTOCLIP_DATA_DIR`` 固定数据目录，前端 dist 由后端直接托管；
+  * 关掉本地视频文件导入（``AUTOCLIP_ALLOW_FILE_IMPORT=0``）：素材只从链接来；
   * 自动发现 ffmpeg / ffprobe（环境变量 → 仓库 resources → .venv/bin → PATH）。
 
 注意：单进程适合个人/单机部署。多用户、需要横向扩容时用 ``--celery``
@@ -93,6 +94,9 @@ def configure_environment(args: argparse.Namespace) -> None:
         if found:
             os.environ[env_var] = str(found)
 
+    # 切片服务：不接收本地视频上传（只认链接）。桌面应用不受影响。
+    os.environ.setdefault("AUTOCLIP_ALLOW_FILE_IMPORT", "0")
+
     if args.celery:
         os.environ.pop("AUTOCLIP_LOCAL_TASKS", None)
     else:
@@ -123,6 +127,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"  数据目录: {os.environ['AUTOCLIP_DATA_DIR']}", flush=True)
     print(f"  数据库:   {os.environ['DATABASE_URL']}", flush=True)
     print(f"  ffmpeg:   {ffmpeg}", flush=True)
+    print(f"  文件导入: {'允许' if os.getenv('AUTOCLIP_ALLOW_FILE_IMPORT') in {'1','true','yes','on'} else '关闭（只接受链接）'}", flush=True)
     if not args.celery:
         print("  Redis / Celery worker 不需要启动", flush=True)
 
